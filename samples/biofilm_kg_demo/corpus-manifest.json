@@ -1,0 +1,29 @@
+{
+  "manifest_version": "1.0",
+  "doi": "10.5555/bf.2025.101",
+  "title": "Photothermal MXene Membranes for Marine Biofilm Suppression",
+  "authors": ["Lin Wei", "Sora Takahashi"],
+  "note": "Root doi/title/authors belong exclusively to paper 1 (biofilm_p1) and must never be copied onto paper 2.",
+  "papers": [
+    {
+      "source_id": "biofilm_p1",
+      "role": "primary",
+      "doi": "10.5555/bf.2025.101",
+      "title": "Photothermal MXene Membranes for Marine Biofilm Suppression",
+      "authors": ["Lin Wei", "Sora Takahashi"],
+      "license": "CC-BY-4.0",
+      "sha256": "demo-p1-mxene-biofilm-2025",
+      "files": ["primary-material.json", "primary-export.md"]
+    },
+    {
+      "source_id": "biofilm_p2",
+      "role": "secondary",
+      "doi": "10.5555/bf.2026.204",
+      "title": "Enzymatic Hydrogel Coatings Against Clinical Catheter Biofilms",
+      "authors": ["Nadia Benali", "Henrik Lindholm"],
+      "license": "CC-BY-4.0",
+      "sha256": "demo-p2-dnase-hydrogel-2026",
+      "files": ["secondary-material.json", "secondary-publisher-jats.txt"]
+    }
+  ]
+}

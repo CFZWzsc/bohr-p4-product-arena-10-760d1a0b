@@ -1,0 +1,65 @@
+# Resource manifest for ScholarWeave KG
+skill:
+  name: scholar-weave-kg
+  version: "2.0.0"
+  entry: SKILL.md
+  license: MIT
+
+runtime:
+  python: ">=3.10"
+  mode: offline_stdlib_first
+  optional_guarded_packages:
+    - fitz
+    - pypdf
+    - pdfplumber
+    - lxml
+  notes: "Core pipeline runs with Python standard library only. All optional PDF/XML parsers are wrapped in try/except ImportError with deterministic fallbacks."
+
+bundled:
+  package:
+    - scholar_weave/__init__.py
+    - scholar_weave/ontology.py
+    - scholar_weave/ingestion.py
+    - scholar_weave/dossier_writer.py
+    - scholar_weave/graph_engine.py
+    - scholar_weave/veracity_guard.py
+    - scholar_weave/pipeline.py
+  scripts:
+    - scripts/weave_cli.py
+    - scripts/run_skill.py
+  assets:
+    - assets/kg-schema.json
+    - assets/query-templates.json
+    - assets/evidence-policy.json
+  references:
+    - references/provenance-discipline.md
+    - references/alignment-and-conflicts.md
+    - references/assertion-epistemology.md
+    - references/contract-and-queries.md
+    - references/failure-modes-and-recovery.md
+  samples:
+    - samples/biofilm_kg_demo
+
+io:
+  input_dir: /input
+  work_dir: /app/work
+  output_dir: /app/output
+  work_artifacts:
+    - dossier.md
+    - corpus_map.json
+  output_artifacts:
+    - result.json
+    - knowledge-graph.json
+    - query-results.json
+    - graph-export.md
+    - anomaly-report.json
+    - run-review.md
+  cli_entry: scripts/weave_cli.py
+  smoke_entry: scripts/run_skill.py
+
+limits:
+  max_result_json_bytes: 22528
+  max_files: 50
+  max_file_bytes: 512000
+  max_total_bytes: 2097152
+  network_access: false

@@ -1,0 +1,1 @@
+python>=3.10 # stdlib-only core; optional fitz/pypdf/pdfplumber/lxml guarded

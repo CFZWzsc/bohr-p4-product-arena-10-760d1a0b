@@ -1,0 +1,31 @@
+{
+  "source_id": "biofilm_p2",
+  "doi": "10.5555/bf.2026.204",
+  "title": "Enzymatic Hydrogel Coatings Against Clinical Catheter Biofilms",
+  "paragraphs": [
+    {
+      "paragraph_id": "bp2-sec1-p1",
+      "source_id": "biofilm_p2",
+      "section": "Introduction",
+      "text": "Catheter-associated urinary infections frequently resist antibiotics due to Staphylococcus epidermidis biofilms. We designed a DNase-I loaded polyethylene glycol (PEG) hydrogel whose Effective Pore Size (EPS) was tuned to 145 nm to permit sustained enzyme diffusion while blocking bacterial infiltration."
+    },
+    {
+      "paragraph_id": "bp2-sec2-p1",
+      "source_id": "biofilm_p2",
+      "section": "Methods",
+      "text": "Biofilm architecture on silicone catheter segments was imaged via Confocal Laser Scanning Microscopy (CLSM) using SYTO9/PI live-dead staining in phosphate-buffered saline (PBS, pH 7.4) at 37 C. Linearized flux retention J_rel = J_t / J_0 * 100% and apparent biomass decay rate k_deg = -ln(B_t / B_0) / t are cross-referenced to the publisher JATS XML."
+    },
+    {
+      "paragraph_id": "bp2-sec3-p1",
+      "source_id": "biofilm_p2",
+      "section": "Results",
+      "text": "Over 24 h at 37 C (n = 8 catheter segments), the DNase-I PEG hydrogel (EPS = 145 nm) outperformed blank PEG hydrogel controls by reducing Staphylococcus epidermidis biofilm biomass by 81.6%, achieving k_deg = 0.071 h^-1 and relative flux retention J_rel = 92.4%."
+    },
+    {
+      "paragraph_id": "bp2-sec3-p2",
+      "source_id": "biofilm_p2",
+      "section": "Limitations",
+      "text": "Long-term 72 h mammalian cell cytotoxicity assay tables and raw CLSM pixel intensity matrices were omitted from the distributed text bundle and cannot be inferred from summary percentages."
+    }
+  ]
+}
