@@ -1,0 +1,41 @@
+{
+  "doi": "10.5555/demo.2026.na-cathode-101",
+  "title": "Synthetic Study of Layered O3-Type NaNi0.4Fe0.2Mn0.4O2 Cathodes in Carbonate Electrolytes",
+  "authors": [
+    "Lin Wei",
+    "Elena Morales"
+  ],
+  "metadata_isolation_rule": "Root doi/title/authors belong solely to paper_na_cathode and must never be copied to paper_na_solid.",
+  "papers": [
+    {
+      "source_id": "paper_na_cathode",
+      "doi": "10.5555/demo.2026.na-cathode-101",
+      "title": "Synthetic Study of Layered O3-Type NaNi0.4Fe0.2Mn0.4O2 Cathodes in Carbonate Electrolytes",
+      "authors": [
+        "Lin Wei",
+        "Elena Morales"
+      ],
+      "license": "CC-BY-4.0",
+      "source_hash": "aa11bb22cc330001",
+      "files": [
+        "primary-material.json",
+        "primary-export.md"
+      ]
+    },
+    {
+      "source_id": "paper_na_solid",
+      "doi": "10.5555/demo.2026.na-solid-202",
+      "title": "Synthetic Study of Mg-Doped Na3Zr2Si2PO12 NASICON Solid Electrolytes at Elevated Sintering Temperatures",
+      "authors": [
+        "Kenji Takahashi",
+        "Amara Mensah"
+      ],
+      "license": "CC-BY-4.0",
+      "source_hash": "dd44ee55ff660002",
+      "files": [
+        "secondary-material.json",
+        "secondary-publisher-jats.txt"
+      ]
+    }
+  ]
+}

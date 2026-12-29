@@ -1,0 +1,5 @@
+<article-snippet source_id="paper_na_solid" paragraph_id="ns-sec2-p2">
+  <disp-formula id="eq1">
+    <inline-formula>&#x03C3;T = A<sub>0</sub> exp(&#x2212;E<sub>a</sub> / (k<sub>B</sub>T))</inline-formula>
+  </disp-formula>
+</article-snippet>

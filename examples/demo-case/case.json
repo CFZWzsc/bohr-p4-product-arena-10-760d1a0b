@@ -1,0 +1,16 @@
+{
+  "case_id": "na-solid-kg-demo-01",
+  "domain": "reading",
+  "task_instruction": "离线示例用例（非正式评测案例）：基于两篇合成的钠离子电池材料论文（paper_na_cathode 与 paper_na_solid），构建可回溯的具象化文献知识图谱；严格隔离首篇根元数据并剔除同篇 Markdown 镜像（primary-export.md），对共享表征方法 XRD 做概念层保守对齐并声明实验条件不可合并，对同名异物缩写 SED（Specific Energy Density vs Surface Exchange Diffusion）拆分为独立节点并留存冲突依据，区分作者实证与外部综述转述，拦截未做对照的共现句，对照 JATS 片段核验线性化 Arrhenius 方程，实际执行不少于 3 组图谱查询。",
+  "output_contract": {
+    "case_id": "原样保留输入案例编号",
+    "status": "answered|partial|insufficient_evidence|input_error",
+    "result": "结构化主结果，包含独立来源、对齐与同名异物冲突、实跑查询摘要、图审计指标与全量产物清单",
+    "claims": "带认知立场与独立论文逐字证据的科研断言列表",
+    "evidence": "逐字可回查的独立论文 source_id、JATS paragraph_id 与原文短引",
+    "uncertainties": "同名异物、共现拦截、线性化公式、缺失原始数据及跨篇边界记录"
+  },
+  "evaluation": {
+    "mode": "synthetic_offline_demo"
+  }
+}

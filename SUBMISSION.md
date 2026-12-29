@@ -1,32 +1,52 @@
-# 作品提交说明 — 文献织图（ScholarWeave KG）
+# 作品说明：文献具象化知识图谱构建引擎（LitKG Reified Builder）
 
-## 好任务
+## 一、好任务：直击科研文献图谱的四大真实痛点
 
-科研人员在跨论文梳理方法演进、材料性能与实验结论时，往往需要将多篇异构文献转化为可追责的知识图谱，但通用阅读或开放抽取常在四个环节失守：
-1. **来源串位与伪跨篇**：直接读取清单根字段时容易把第一篇论文的 DOI、标题和作者误套到第二篇，或者把同一篇论文导出的 JSON 与 Markdown 双格式当成两篇独立证据。
-2. **概念错并（同名异物与条件混淆）**：两篇论文可能共用同一缩写却指向完全不同的科研对象；即便使用同一种通用表征或计算方法，各自的物理样品、菌株/细胞系、测试介质与实验参数也不可合并为单一结论。
-3. **关系失真与共现误连**：将引言中转述的前人结论误记为本文作者实测，或把同段出现的环境参数当作因果/优劣证据，会直接损害图谱的科学可信度。
-4. **定位虚构与不可复查**：在仅有 JATS 段落文本、无原始 PDF 页码的语料中编造页码，或交付缺少原文逐字短引、查询无法实际重跑的自由摘要，导致同行和评审无法核验。
+跨论文知识抽取与图谱构建在科研综述、材料机理归纳及循证医学整合中具有极高需求，但通用大语言模型直接处理多篇论文时存在四类反复出现的系统性失真：
 
-因此，打造一个能够在离线预算内稳定运行、将文献解析、来源隔离、保守对齐、认识论分层断言、增量编号保持与确定性查询合为一体的独立 Skill，能显著提升科研文献知识结构化的精度与可复核性。
+1. **元数据串篇与镜像伪证**：当输入目录同时包含汇总清单、主/次论文 JSON 及同篇 Markdown 导出件时，朴素流程常误把第一篇的根 DOI/作者套到第二篇，或将同篇多格式文本错算作跨篇印证。
+2. **裸三元组丢失科学边界**：把实验发现压缩成 `(A, 优于, B)` 会丢弃温度、电解液、气氛、剂量与样本量等限定条件，甚至把前人综述转述或未经对照试验的共现现象写成作者因果结论。
+3. **同名缩写误合并与概念错配**：不同论文中同一缩写（如能量密度与表面扩散系数共用同一简称）若被粗暴合并会污染整个图谱；相反，通用表征方法虽可在概念层对齐，却绝不能将两篇论文的实验样品与数值结果混为一谈。
+4. **幻觉定位与结构缺陷**：无 PDF 文本包时编造“第 1 页”页码、生成无法在原文找回的改写引文，或导出含悬空边端点、分类环路的残缺图谱。
 
-## 好作品
+本作品围绕上述真实科研痛点，打造面向多篇学术语料的具象化知识图谱构建与形式化核验 Skill，确保每个节点与关系均“抽得准、连得对、对得齐、查得到、回得去”。
 
-**文献织图（ScholarWeave KG）** 采用纯标准库优先的净室模块化架构，目录清晰、文档与可复用资产齐备：
+## 二、好作品：双轨可审计架构与使用方式
 
-- **核心引擎 `scholar_weave/`**：基于不可变数据类（`@dataclass(frozen=True, slots=True)`）、领域枚举与结构模式匹配构建 6 个正交模块——`ontology.py`（类型与受控词表）、`ingestion.py`（多格式语料解析、清单根元数据首篇绑定、同篇镜像指纹去重、跨篇缩写一致性/同名异物探测、JATS XML 公式抽取及 `try/except ImportError` 保护的可选 PDF 读取）、`dossier_writer.py`（生成高信噪比中文勘测卷宗 `/app/work/dossier.md` 与 `/app/work/corpus_map.json`，首轮不预写空或 `partial` 状态的 `result.json`）、`graph_engine.py`（图谱校验、首篇编号保持的增量更新账本、确定性多类型查询执行器及 Markdown 图谱导出）、`veracity_guard.py`（原文逐字短引核验与高精度自动贴合、无 PDF 虚假页码与首篇 DOI 串篇自动修复、运行时契约根键对齐、诚实状态机、22,528 B 无损压缩与含文件 SHA-256 的异常/复核报告生成）及 `pipeline.py`。
-- **双入口脚本**：`scripts/weave_cli.py` 提供 `survey` / `verify --autofix` / `selftest` 三项子命令；`scripts/run_skill.py` 提供独立的三态容错入口（正常样例、输入路径缺失、空契约均稳定返回退出码 0）。
-- **可复用知识资产与中文手册**：提供 JSON Schema（`assets/kg-schema.json`）、6 类查询模板库（`assets/query-templates.json`）、取证边界策略（`assets/evidence-policy.json`）、`environment/resources.yaml` 资源清单以及 5 份按需查阅的中文专题手册（`references/*.md`），覆盖证据纪律、保守对齐与增量更新、断言认识论、运行时契约查询与异常兜底。
-- **独立合成演示样例**：`samples/biofilm_kg_demo/` 构建了一组完全原创的双篇抗生物膜文献语料（MXene 光热抗海洋生物膜 vs DNase-I 水凝胶抗临床导管生物膜），完整涵盖同篇 Markdown 镜像剔除、跨篇共享方法缩写 `CLSM` 保守概念对齐、同名异物 `EPS`（胞外聚合物 vs 有效孔径）防错并、JATS 行内公式核对与未提供原始像素/毒性数据边界查询。
+本包遵循纯 Python 标准库优先原则（所有可选 PDF/XML 第三方解析库均采用 `try/except ImportError` 防护并提供标准库退路），由五个解耦模块组成：
 
-**调用方式**：执行阶段依次运行 `weave_cli.py survey` → 阅读 `/app/work/dossier.md` → 撰写 `/app/output/knowledge-graph.json` 与 `/app/output/result.json` → 运行 `weave_cli.py verify --autofix`，即可一次性落盘 6 份结构化可复核产物。
+- `scripts/kg_models.py`：定义科研实体类型、`ChEBI/MaterialsOntology/EDAM/UO/MeSH` 本体域映射表、具象化边限定符模型以及动态 `output_contract` 状态枚举解析器。
+- `scripts/corpus_loader.py`：解析 `corpus-manifest.json`、主次论文 JSON、Markdown、CSV、PDF 与 JATS XML；严格阻断根元数据跨篇泄露，通过清单映射与 4-gram 词片重叠识别并剥离同篇多格式镜像，同步核查线性化行内公式与未提供原始数据边界。
+- `scripts/reified_extractor.py`：执行确定性实体与缩写展开聚类（自动区分概念层保守对齐与同名异物隔离）、构建携带条件/参数/极性/确定性/认知立场的具象化关系、拦截非因果共现，并支持 `--prior-graph` 增量保留旧节点编号及 `--agent-json` 深度推理叠加融合。
+- `scripts/graph_verifier.py`：实施零悬空边隔离、三色 DFS 分类树无环（DAG）校验、连通分量统计、逐字原文引文回溯校准，并在验证后的图谱上实际运行 4 组结构化查询。
+- `scripts/run_skill_safe.py`：统一入口与字节压实器，兼容 `--input/--work/--out` 与 `--case/--output` 双调用协议，输出全量图谱/查询/审计/Markdown 报告并将 `result.json` 严格压实至 `<= 20,500 B`，标准输出控制在 `<= 1 KB`。
 
-## 好效果
+### 典型调用流程
 
-以下全部为本作品在离线合成样例与本地沙盒环境中可复现的客观运行观测（不含任何编造的官方评测分数）：
+```bash
+# 阶段 1：确定性初构图并生成紧凑语料简报 /app/work/corpus_brief.json
+python -B /skills/weekly-skill/scripts/run_skill_safe.py \
+  --input /input --work /app/work --out /app/output
 
-1. **内建六维离线自检（`weave_cli.py selftest`）**：在 `samples/biofilm_kg_demo/` 与合成异常夹具上验证 6 项核心能力全部通过——准确识别 2 篇独立论文并剔除 `primary-export.md` 同篇镜像；分离 `CLSM` 保守概念对齐与 `EPS` 同名异物冲突；在真实 `.xml` 临时文件下解析 `<inline-formula>`/`<sub>`/`<sup>` 公式标记；自动修复无 PDF 场景下的虚假 `Page 1` 与首篇 DOI 串篇泄露、贴合微小偏差引文并保持 `incremental_update_log` 编号连续；将超限冗余 `result.json` 无损压至 `<= 22,528 B`；在缺失目录与空契约输入下分别诚实输出 `input_error` 与 `insufficient_evidence`。
-2. **静态合规与三态稳定性**：提交包全部为 UTF-8 纯文本且零缓存、零外部强依赖；`scripts/run_skill.py` 在正常、缺失、空输入三态测试中均以退出码 0 落盘合法 JSON。
-3. **本地沙盒端到端回放验证**：在本地 DeepSeek Harness（`deepseek-v4.1-flash-1214`，`max_tokens=16384`）针对 `samples/biofilm_kg_demo/` 自主跑通全流程，低轮次内完整输出 `knowledge-graph.json`、`query-results.json`（实际执行 ≥3 项含子图、冲突与未提供数据边界的查询）、`graph-export.md`、`anomaly-report.json`、`run-review.md` 与契约根键零缺失、体积 `<= 22,528 B`、`status="answered"` 的 `result.json`。
+# 阶段 2：Agent 阅读简报与原文后写入 /app/work/agent_graph.json，调用核验融合
+python -B /skills/weekly-skill/scripts/run_skill_safe.py \
+  --input /input --work /app/work --out /app/output \
+  --agent-json /app/work/agent_graph.json
+```
 
-**适用范围与已知局限**：本套件严格离线执行，仅依据输入语料中的真实段落建模，不检索外部知识库补全实体；对纯位图扫描件、未附带的补充材料或未公开原始数据仅如实记录不确定性边界，不推演缺失数值。
+### 适用边界
+
+- 仅以输入包内真实文献为依据，不联网补全外部实体或数值。
+- 若输入为无文本层扫描 PDF，引擎主动记录退化状态并指引调用 OCR 工具，绝不臆造结论；未提供的图像像素、原始谱图与补充表格统一留存至 `uncertainties`。
+
+## 三、好效果：离线验证与能力增益对照
+
+为避免空洞自夸，本包提供一套原创的钠离子层状氧化物正极与固态电解质双篇合成语料示例（`examples/demo-case/`，仅用于验证工作流而非正式考题），并内置 `--selftest` 离线核验套件：
+
+| 对比维度 | 无 Skill 常规处理 | 加载 LitKG Reified Builder |
+|---|---|---|
+| 元数据与同篇镜像 | 易将第一篇 DOI 误挂至第二篇，常把同篇 Markdown 当成第二篇来源 | 自动执行根元数据隔离，识别并剔除 `primary-export.md` 镜像文件 |
+| 缩写歧义处理 | 倾向合并同名缩写 `SED`，导致能量密度与表面扩散混为一谈 | 自动检出缩写展开语义分歧，拆分为两独立节点并记录同名异物冲突 |
+| 关系表达与共现控制 | 输出裸三元组，常将未做对照的环境湿度共现误写成因果影响 | 每条关系绑定条件、量值、极性与认知立场，显式拦截非因果共现句 |
+| 形式化结构保障 | 偶发悬空边、分类环与改写失真引文，缺少程序化验真 | 三色 DFS 检环、悬空边隔离、逐字引文校验、4 组实跑查询与 `<= 20.5 KB` 契约压实 |
+| 三态稳健性 | 面对缺失或空输入易异常崩溃或给出误导性状态 | 正常/缺失/空输入三态全部零报错收口，状态码与 `output_contract` 严格对齐 |

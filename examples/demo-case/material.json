@@ -1,0 +1,29 @@
+{
+  "description": "Combined paragraph index covering paper_na_cathode and paper_na_solid (synthetic demo).",
+  "paragraphs": [
+    {
+      "paragraph_id": "nc-sec1-p1",
+      "source_id": "paper_na_cathode",
+      "section": "Methods",
+      "text": "We synthesize a synthetic layered oxide cathode NaNi0.4Fe0.2Mn0.4O2 denoted NFM-O3 annealed at 850 °C for 12 h and characterize its phase purity with X-Ray Diffraction (XRD) using a laboratory Cu-Ka source while evaluating Specific Energy Density (SED) in half cells."
+    },
+    {
+      "paragraph_id": "nc-sec2-p1",
+      "source_id": "paper_na_cathode",
+      "section": "Results",
+      "text": "In 1.0 M NaPF6 carbonate electrolyte at 25 °C (n = 5 cells), NFM-O3 achieves a Specific Energy Density (SED) of 412 Wh kg-1 and outperforms an undoped NaMnO2 control (305 Wh kg-1), retaining 88.5 % capacity after 200 cycles at 0.5 C."
+    },
+    {
+      "paragraph_id": "ns-sec1-p1",
+      "source_id": "paper_na_solid",
+      "section": "Methods",
+      "text": "We prepare a synthetic Mg-substituted NASICON solid electrolyte Na3Zr2Si2PO12 named NZSP-Mg sintered at 1150 °C for 6 h, inspecting rhombohedral phase evolution via synchrotron X-Ray Diffraction (XRD) and quantifying Surface Exchange Diffusion (SED) via isotope-exchange depth profiling."
+    },
+    {
+      "paragraph_id": "ns-sec2-p1",
+      "source_id": "paper_na_solid",
+      "section": "Results",
+      "text": "Under dry argon at 25 °C (n = 6 pellets), NZSP-Mg delivers an ionic conductivity of 1.42 mS cm-1 and a Surface Exchange Diffusion (SED) of 3.4e-9 cm2 s-1 and outperforms an undoped NASICON reference (0.68 mS cm-1); however, when exposed to 60 % humid air for 24 h, NZSP-Mg ionic conductivity drops to 0.51 mS cm-1 due to grain-boundary protonation."
+    }
+  ]
+}

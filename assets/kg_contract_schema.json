@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LitKG Reified Builder Deliverable Schema",
+  "type": "object",
+  "required": ["case_id", "status", "result", "evidence", "uncertainties"],
+  "properties": {
+    "case_id": {"type": "string"},
+    "status": {
+      "type": "string",
+      "enum": ["answered", "complete", "ok", "partial", "insufficient_evidence", "input_error", "missing_input"]
+    },
+    "status_reason": {"type": "string"},
+    "result": {
+      "type": "object",
+      "properties": {
+        "summary": {"type": "string"},
+        "independent_papers": {"type": "array"},
+        "deduped_mirrors": {"type": "array"},
+        "alignments_and_conflicts": {"type": "array"},
+        "executed_queries": {"type": "array", "minItems": 3},
+        "graph_audit": {
+          "type": "object",
+          "properties": {
+            "dangling_endpoint_count": {"type": "integer", "maximum": 0},
+            "is_taxonomic_dag": {"type": "boolean"},
+            "quote_verification_rate": {"type": "number", "minimum": 0, "maximum": 1},
+            "root_metadata_isolated": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "claims": {"type": "array"},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_id", "locator", "locator_kind", "verbatim_quote"],
+        "properties": {
+          "source_id": {"type": "string"},
+          "paragraph_id": {"type": "string"},
+          "locator": {"type": "string"},
+          "locator_kind": {"type": "string"},
+          "pdf_page": {"type": ["integer", "null"]},
+          "verbatim_quote": {"type": "string"},
+          "verified": {"type": "boolean"}
+        }
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "item", "detail", "resolution"],
+        "properties": {
+          "kind": {"type": "string"},
+          "item": {"type": "string"},
+          "detail": {"type": "string"},
+          "resolution": {"type": "string"}
+        }
+      }
+    }
+  }
+}
