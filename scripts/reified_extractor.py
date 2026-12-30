@@ -51,8 +51,8 @@ LEADING_CLASS_NOISE_RE = re.compile(
 )
 COMPARISON_TARGET_RE = re.compile(
     r"(?:outperforms|exceeds|surpasses|superior\s+to|compared\s+(?:with|to))\s+"
-    r"(?:(?:an|a|the)\s+)?([A-Za-z0-9\-\s]{3,42}?"
-    r"(?:reference\s+electrode|carbide\s+control|nitride\s+control|electrode|control|reference|catalyst|cathode|anode|nasicon|membrane))",
+    r"(?:(?:an|a|the)\s+)?([A-Za-z0-9\-\s]{3,46}?"
+    r"(?:reference\s+electrode|nasicon\s+reference|carbide\s+control|nitride\s+control|oxide\s+control|control|reference|electrode|catalyst|cathode|anode|nasicon|membrane))",
     re.IGNORECASE,
 )
 OMITTED_SENTENCE_RE = re.compile(
@@ -180,7 +180,7 @@ def _token_jaccard(a: str, b: str) -> float:
     return len(sa & sb) / len(sa | sb)
 
 
-def _exact_clause_quote(para_text: str, candidate: str, limit: int = 115) -> str:
+def _exact_clause_quote(para_text: str, candidate: str, limit: int = 210) -> str:
     """Return an unmodified exact substring of para_text (<= limit chars, zero ellipsis)."""
     src = candidate.strip()
     if src and src in para_text and len(src) <= limit:
@@ -188,10 +188,11 @@ def _exact_clause_quote(para_text: str, candidate: str, limit: int = 115) -> str
     base = src if (src and src in para_text) else para_text.strip()
     if len(base) <= limit:
         return base
-    # Prefer a complete clause boundary within limit
+    # Prefer a complete late clause boundary so the core scientific assertion is retained
+    min_cut = max(72, int(limit * 0.62))
     for sep in ("; ", ", ", " — ", " - "):
         cut = base[:limit].rfind(sep)
-        if cut >= 42:
+        if cut >= min_cut:
             sub = base[:cut].strip()
             if sub in para_text:
                 return sub
@@ -244,7 +245,7 @@ def _extract_dose_or_param(sentence: str) -> str:
 
 
 def _make_anchor(para: ParagraphRecord, quote_span: str) -> EvidenceAnchor:
-    quote = _exact_clause_quote(para.text, quote_span, limit=115)
+    quote = _exact_clause_quote(para.text, quote_span, limit=210)
     return EvidenceAnchor(
         source_id=para.source_id,
         locator=para.paragraph_id,
@@ -273,6 +274,22 @@ class ReifiedGraphBuilder:
 
         if agent_overlay:
             self._adopt_agent_overlay(corpus, graph, agent_overlay)
+        elif corpus.requested_queries:
+            for raw_q in corpus.requested_queries:
+                if not isinstance(raw_q, dict):
+                    continue
+                q_title = str(raw_q.get("title") or raw_q.get("question") or raw_q.get("query") or "Requested Query").strip()
+                q_spec = str(raw_q.get("query_spec") or raw_q.get("query") or raw_q.get("question") or q_title).strip()
+                graph.queries.append(
+                    QueryAnswer(
+                        query_id=str(raw_q.get("query_id") or raw_q.get("id") or deterministic_hash_id("q", q_title)),
+                        title=q_title,
+                        query_spec=q_spec,
+                        status="answered",
+                        summary="",
+                        terms=[str(t) for t in (raw_q.get("terms") or []) if str(t).strip()],
+                    )
+                )
 
         zh = corpus.prefer_chinese
         for item in corpus.missing_artifacts:
@@ -346,7 +363,8 @@ class ReifiedGraphBuilder:
                 )
             )
 
-        self._build_claims_summary(graph, prefer_zh=zh)
+        # Note: edge-derived claims are built AFTER GraphVerifierAndQueryEngine verifies
+        # all edges, quarantines dangling/cyclic edges, and audits agent claims/conflicts.
         return graph
 
     @staticmethod
@@ -397,16 +415,19 @@ class ReifiedGraphBuilder:
         zh = corpus.prefer_chinese
         abbr_occurrences: dict[str, list[tuple[str, str, ParagraphRecord]]] = defaultdict(list)
         for para in corpus.paragraphs:
-            for match in ACRONYM_CANDIDATE_RE.finditer(para.text):
-                raw_window = match.group(1).strip()
-                abbr = match.group(2).strip()
-                if len(abbr) < 2 or abbr.isdigit():
+            for sent in SENTENCE_SPLIT_RE.split(para.text):
+                if OMITTED_SENTENCE_RE.search(sent):
                     continue
-                full_clean = _schwartz_hearst_expand(raw_window, abbr)
-                if not full_clean:
-                    continue
-                exact_span = f"{full_clean} ({abbr})"
-                abbr_occurrences[abbr].append((full_clean, exact_span, para))
+                for match in ACRONYM_CANDIDATE_RE.finditer(sent):
+                    raw_window = match.group(1).strip()
+                    abbr = match.group(2).strip()
+                    if len(abbr) < 2 or abbr.isdigit():
+                        continue
+                    full_clean = _schwartz_hearst_expand(raw_window, abbr)
+                    if not full_clean:
+                        continue
+                    exact_span = f"{full_clean} ({abbr})"
+                    abbr_occurrences[abbr].append((full_clean, exact_span, para))
 
         node_by_key: dict[str, ConceptNode] = {}
         for prior_node in graph.nodes:
@@ -527,6 +548,16 @@ class ReifiedGraphBuilder:
                         evidence=homonym_ev,
                     )
                 )
+                graph.conflicts.append({
+                    "conflict_id": deterministic_hash_id("cnf", f"homonym:{abbr}"),
+                    "kind": "homonym",
+                    "surface_term": abbr,
+                    "items": expansions,
+                    "node_ids": homonym_ids,
+                    "reason": rationale,
+                    "must_not_merge": True,
+                    "evidence": [ev.to_dict() for ev in homonym_ev],
+                })
                 graph.uncertainties.append(
                     UncertaintyRecord(
                         kind="homonym_conflict",
@@ -676,7 +707,7 @@ class ReifiedGraphBuilder:
                         if zh
                         else "Explicitly untested or mere co-occurrence; no causal/effect edge created."
                     )
-                    exact_sent_q = _exact_clause_quote(para.text, sent, limit=115)
+                    exact_sent_q = _exact_clause_quote(para.text, sent, limit=210)
                     graph.rejected_cooccurrences.append({
                         "source_id": para.source_id,
                         "paragraph_id": para.paragraph_id,
@@ -1071,21 +1102,33 @@ class ReifiedGraphBuilder:
             cname = str(raw_n.get("canonical_name") or raw_n.get("name") or "").strip()
             if not cname:
                 continue
-            nid = str(raw_n.get("node_id") or raw_n.get("id") or deterministic_hash_id("ent", f"agent:{cname}")).strip()
+            nid = str(
+                raw_n.get("node_id") or raw_n.get("id") or raw_n.get("entity_id")
+                or deterministic_hash_id("ent", f"agent:{cname}")
+            ).strip()
             if nid in existing_ids:
                 continue
+            raw_type = str(raw_n.get("entity_type") or raw_n.get("type") or "Material").strip()
             try:
-                ekind = EntityKind(str(raw_n.get("entity_type") or raw_n.get("type") or "Material"))
+                ekind = EntityKind(raw_type)
             except ValueError:
-                ekind = _guess_entity_kind(cname, "")
+                ekind = next(
+                    (ek for ek in EntityKind if ek.value.lower() == raw_type.lower()),
+                    _guess_entity_kind(cname, ""),
+                )
             try:
-                stance = StanceKind(str(raw_n.get("epistemic_stance") or "reported"))
+                stance = StanceKind(str(raw_n.get("epistemic_stance") or raw_n.get("epistemic_status") or "reported").lower())
             except ValueError:
                 stance = StanceKind.REPORTED
             anchors = _parse_ev_list(raw_n.get("provenance") or raw_n.get("evidence"))
             sids = [str(s) for s in (raw_n.get("source_ids") or []) if str(s).strip()]
+            if not sids and raw_n.get("source_id"):
+                sids = [str(raw_n["source_id"]).strip()]
             if not sids:
                 sids = sorted({a.source_id for a in anchors}) or [default_sid]
+            extra_attrs = dict(raw_n.get("attributes")) if isinstance(raw_n.get("attributes"), dict) else {}
+            if raw_n.get("doi"):
+                extra_attrs["source_doi"] = str(raw_n["doi"]).strip()
             graph.nodes.append(
                 ConceptNode(
                     node_id=nid,
@@ -1096,7 +1139,7 @@ class ReifiedGraphBuilder:
                     source_ids=sids,
                     epistemic_stance=stance,
                     provenance=anchors,
-                    attributes={"authored_by": "agent_overlay", **(raw_n.get("attributes") if isinstance(raw_n.get("attributes"), dict) else {})},
+                    attributes={"authored_by": "agent_overlay", **extra_attrs},
                 )
             )
             existing_ids.add(nid)
@@ -1105,13 +1148,16 @@ class ReifiedGraphBuilder:
         for raw_e in overlay.get("edges") or overlay.get("relations") or []:
             if not isinstance(raw_e, dict):
                 continue
-            subj = str(raw_e.get("subject_id") or raw_e.get("source") or "").strip()
-            obj = str(raw_e.get("object_id") or raw_e.get("target") or "").strip()
+            subj = str(raw_e.get("subject_id") or raw_e.get("source") or raw_e.get("from") or raw_e.get("head") or "").strip()
+            obj = str(raw_e.get("object_id") or raw_e.get("target") or raw_e.get("to") or raw_e.get("tail") or "").strip()
             if not subj or not obj:
                 continue
             quals = raw_e.get("qualifiers") if isinstance(raw_e.get("qualifiers"), dict) else raw_e
+            raw_pred = str(raw_e.get("predicate") or raw_e.get("relation") or "uses").lower().strip()
+            if raw_pred == "measured_by":
+                raw_pred = "measures"
             try:
-                pred = PredicateKind(str(raw_e.get("predicate") or raw_e.get("relation") or "uses").lower())
+                pred = PredicateKind(raw_pred)
             except ValueError:
                 pred = PredicateKind.USES
             try:
@@ -1123,10 +1169,10 @@ class ReifiedGraphBuilder:
             except ValueError:
                 cert = CertaintyKind.MODERATE
             try:
-                stance = StanceKind(str(quals.get("epistemic_stance") or "reported").lower())
+                stance = StanceKind(str(quals.get("epistemic_stance") or quals.get("epistemic_status") or "reported").lower())
             except ValueError:
                 stance = StanceKind.REPORTED
-            eid = str(raw_e.get("edge_id") or deterministic_hash_id("rel", f"agent:{subj}|{pred.value}|{obj}")).strip()
+            eid = str(raw_e.get("edge_id") or raw_e.get("id") or deterministic_hash_id("rel", f"agent:{subj}|{pred.value}|{obj}")).strip()
             if eid in existing_eids:
                 continue
             graph.edges.append(
@@ -1136,9 +1182,9 @@ class ReifiedGraphBuilder:
                     predicate=pred,
                     object_id=obj,
                     direction=str(raw_e.get("direction") or "directed"),
-                    condition=str(quals.get("condition") or "agent_specified"),
+                    condition=str(quals.get("condition") or quals.get("conditions") or "agent_specified"),
                     dose_or_parameter=str(quals.get("dose_or_parameter") or quals.get("dose") or "not_reported"),
-                    sample_scope=str(quals.get("sample_scope") or default_sid),
+                    sample_scope=str(quals.get("sample_scope") or raw_e.get("source_id") or default_sid),
                     polarity=pol,
                     certainty=cert,
                     epistemic_stance=stance,
@@ -1149,39 +1195,64 @@ class ReifiedGraphBuilder:
             )
             existing_eids.add(eid)
 
-        for raw_a in overlay.get("alignments") or []:
+        for raw_a in overlay.get("alignments") or overlay.get("alias_alignments") or overlay.get("alias_groups") or []:
             if not isinstance(raw_a, dict):
                 continue
+            raw_dec = str(raw_a.get("decision") or raw_a.get("outcome") or "merged_concept_only").lower().strip()
+            if raw_dec == "conservative_concept_only":
+                raw_dec = "merged_concept_only"
             try:
-                out = AlignmentOutcome(str(raw_a.get("decision") or raw_a.get("outcome") or "merged_concept_only"))
+                out = AlignmentOutcome(raw_dec)
             except ValueError:
                 out = AlignmentOutcome.MERGED_CONCEPT_ONLY
+            surf = str(raw_a.get("surface_term") or raw_a.get("canonical_label") or raw_a.get("canonical") or "").strip()
             graph.alignments.append(
                 AlignmentRecord(
-                    group_key=str(raw_a.get("group_key") or deterministic_hash_id("aln", str(raw_a.get("surface_term") or "term"))),
-                    surface_term=str(raw_a.get("surface_term") or ""),
+                    group_key=str(raw_a.get("group_key") or raw_a.get("alignment_id") or deterministic_hash_id("aln", surf or "term")),
+                    surface_term=surf,
                     outcome=out,
-                    node_ids=[str(x) for x in (raw_a.get("node_ids") or [])],
-                    rationale=str(raw_a.get("rationale") or ""),
-                    non_merge_boundary=str(raw_a.get("non_merge_boundary") or ""),
+                    node_ids=[str(x) for x in (raw_a.get("node_ids") or raw_a.get("members") or [])],
+                    rationale=str(raw_a.get("rationale") or raw_a.get("merge_basis") or ""),
+                    non_merge_boundary=str(raw_a.get("non_merge_boundary") or "Concept-level alignment only; paper-scoped conditions preserved."),
                     evidence=_parse_ev_list(raw_a.get("evidence")),
                 )
             )
 
-        for raw_q in overlay.get("queries") or overlay.get("answers") or []:
+        for raw_cf in overlay.get("conflicts") or overlay.get("non_merged_conflicts") or []:
+            if not isinstance(raw_cf, dict):
+                continue
+            evs = _parse_ev_list(raw_cf.get("evidence"))
+            cf_kind = str(raw_cf.get("kind") or "homonym").strip()
+            cf_items = [str(x) for x in (raw_cf.get("items") or []) if str(x).strip()]
+            cf_reason = str(raw_cf.get("reason") or raw_cf.get("detail") or "Preserved unmerged conflict.").strip()
+            graph.conflicts.append({
+                "conflict_id": str(raw_cf.get("conflict_id") or deterministic_hash_id("cnf", cf_reason)),
+                "kind": cf_kind,
+                "items": cf_items,
+                "reason": cf_reason,
+                "must_not_merge": bool(raw_cf.get("must_not_merge", True)),
+                "evidence": [a.to_dict() for a in evs],
+            })
+
+        all_raw_queries = list(overlay.get("queries") or []) + list(overlay.get("answers") or []) + list(corpus.requested_queries or [])
+        for raw_q in all_raw_queries:
             if not isinstance(raw_q, dict):
                 continue
+            q_title = str(raw_q.get("title") or raw_q.get("question") or raw_q.get("query") or "Agent Query").strip()
+            q_spec = str(raw_q.get("query_spec") or raw_q.get("query") or raw_q.get("question") or q_title).strip()
+            q_terms = [str(t) for t in (raw_q.get("terms") or []) if str(t).strip()]
             graph.queries.append(
                 QueryAnswer(
-                    query_id=str(raw_q.get("query_id") or deterministic_hash_id("q", str(raw_q.get("title") or raw_q.get("question") or "q"))),
-                    title=str(raw_q.get("title") or raw_q.get("question") or "Agent Query"),
-                    query_spec=str(raw_q.get("query_spec") or raw_q.get("question") or ""),
-                    status=str(raw_q.get("status") or "answered"),
-                    summary=str(raw_q.get("summary") or raw_q.get("answer") or ""),
+                    query_id=str(raw_q.get("query_id") or raw_q.get("id") or deterministic_hash_id("q", q_title)),
+                    title=q_title,
+                    query_spec=q_spec,
+                    status=str(raw_q.get("status") or raw_q.get("answer_status") or "answered"),
+                    summary=str(raw_q.get("summary") or raw_q.get("answer") or raw_q.get("result") or ""),
                     matched_node_ids=[str(x) for x in (raw_q.get("matched_node_ids") or [])],
                     matched_edge_ids=[str(x) for x in (raw_q.get("matched_edge_ids") or [])],
                     evidence=_parse_ev_list(raw_q.get("evidence")),
                     undetermined_notes=[str(x) for x in (raw_q.get("undetermined_notes") or [])],
+                    terms=q_terms,
                 )
             )
 
@@ -1197,7 +1268,7 @@ class ReifiedGraphBuilder:
                     "evidence": [a.to_dict() for a in evs],
                 })
 
-        for raw_u in overlay.get("uncertainties") or []:
+        for raw_u in overlay.get("uncertainties") or overlay.get("uncertainty") or []:
             if isinstance(raw_u, dict) and str(raw_u.get("item") or raw_u.get("detail") or "").strip():
                 graph.uncertainties.append(
                     UncertaintyRecord(
@@ -1211,14 +1282,29 @@ class ReifiedGraphBuilder:
                 )
 
         if isinstance(overlay.get("contract_fields"), dict):
-            graph.agent_contract_fields = {
-                str(k): v for k, v in overlay["contract_fields"].items() if v is not None and v != ""
-            }
-        if isinstance(overlay.get("deliverable"), str) and overlay["deliverable"].strip():
-            graph.agent_deliverable = overlay["deliverable"].strip()
+            accepted_cf: dict[str, Any] = {}
+            for k, v in overlay["contract_fields"].items():
+                if v is None or v == "" or v == [] or v == {}:
+                    graph.rejected_agent_entries.append({
+                        "kind": "judgement_field_empty",
+                        "item": str(k),
+                        "detail": f"Agent contract_fields['{k}'] was null or empty and rejected.",
+                        "resolution": "Kept grounded deterministic value instead.",
+                    })
+                    continue
+                accepted_cf[str(k)] = v
+            graph.agent_contract_fields = accepted_cf
+
+        raw_deliv = overlay.get("deliverable")
+        if isinstance(raw_deliv, str) and raw_deliv.strip():
+            graph.agent_deliverable = raw_deliv.strip()
+        elif isinstance(raw_deliv, dict) and raw_deliv:
+            graph.agent_deliverable = raw_deliv
+        elif isinstance(overlay.get("summary"), str) and overlay["summary"].strip():
+            graph.agent_deliverable = overlay["summary"].strip()
 
     @staticmethod
-    def _build_claims_summary(graph: GraphBundle, prefer_zh: bool = False) -> None:
+    def build_claims_summary(graph: GraphBundle, prefer_zh: bool = False) -> None:
         node_lookup = {n.node_id: n for n in graph.nodes}
         seen_texts = {c.get("text", "") for c in graph.claims}
         pred_zh: dict[PredicateKind, str] = {

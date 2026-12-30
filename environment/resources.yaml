@@ -2,7 +2,7 @@
 # All bundled paths are relative to the directory containing SKILL.md.
 skill:
   name: litkg-reified-builder
-  version: "1.0.0"
+  version: "2.0.0"
   entry: SKILL.md
   license: MIT
 
@@ -10,7 +10,7 @@ runtime:
   python: ">=3.10"
   mode: offline_stdlib_first
   optional_packages: []
-  notes: "Executes fully on Python standard library. Optional PDF/XML packages (fitz, pypdf, pdfplumber, lxml) are guarded with try/except ImportError and pure-stdlib fallbacks."
+  notes: "Runs entirely on Python standard library. Optional PDF/XML libraries (fitz, pypdf, pdfplumber, lxml) are guarded with try/except ImportError and pure-stdlib fallbacks."
 
 bundled:
   scripts:
@@ -24,6 +24,7 @@ bundled:
   references:
     - references/m4-reified-kg-spec.md
     - references/corpus-and-boundaries.md
+    - references/contract-schema-aliases.md
   examples:
     - examples/demo-case
 
@@ -33,21 +34,25 @@ io:
   output: /app/output
   required_output_files:
     - result.json
+  review_artefacts:
+    - run-review.md
   produced_artifacts:
     - result.json
     - knowledge-graph.json
     - query-results.json
     - kg-audit.json
-    - graph-report.md
+    - anomaly-report.json
+    - run-review.md
   work_files:
     - corpus_brief.json
     - agent_graph_template.json
     - agent_graph.json
+    - last_run_hashes.json
   entry_script: scripts/run_skill_safe.py
   workflow:
     mode: deterministic_plus_optional_agent_overlay
-    stage_1: scripts/run_skill_safe.py builds a verified deterministic reified KG and writes /app/work/corpus_brief.json
-    stage_2: optional deep reading overlay /app/work/agent_graph.json is adopted, verified verbatim, audited for DAG/dangling invariants, and compacted into /app/output/result.json
+    stage_1: scripts/run_skill_safe.py constructs a verified deterministic reified KG, emits all 6 output deliverables, and writes /app/work/corpus_brief.json plus agent_graph_template.json
+    stage_2: optional deep reading overlay /app/work/agent_graph.json (or /app/work/agent_judgement.json) is adopted, checked verbatim with fake-page and DOI-leak guards, audited for DAG/dangling invariants, and compacted into /app/output/result.json
 
 constraints:
   text_files_max: 50

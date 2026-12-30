@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Domain models, ontology typing tables, and output-contract rules for LitKG Reified Builder."""
+"""Domain models, ontology typing tables, and dynamic output-contract resolver for LitKG Reified Builder."""
 from __future__ import annotations
 
 import hashlib
@@ -68,6 +68,7 @@ class LocatorKind(str, Enum):
     MARKDOWN_SECTION = "markdown_section"
     CSV_ROW = "csv_row"
     TEXT_PARAGRAPH = "text_paragraph"
+    BIB_ENTRY = "bib_entry"
 
 
 TAXONOMIC_PREDICATES: frozenset[str] = frozenset({
@@ -132,6 +133,100 @@ DEFAULT_DOMAIN_BY_KIND: dict[EntityKind, str] = {
     EntityKind.ONTOLOGY_CLASS: "BFO/Class",
 }
 
+# Ordered specificity-first contract key semantic routing rules.
+# Compound keys (e.g. knowledge_graph, provenance_and_changes, editable_source) precede generic roots.
+CONTRACT_SEMANTIC_RULES: tuple[tuple[str, str], ...] = (
+    ("provenance_and_changes", "change_log"),
+    ("render_and_version_log", "change_log"),
+    ("knowledge_graph", "result"),
+    ("editable_source", "editable_sources"),
+    ("page_evidence_map", "evidence_map"),
+    ("evidence_map", "evidence_map"),
+    ("content_map", "evidence_map"),
+    ("compliance_check", "verification"),
+    ("export_check", "verification"),
+    ("graph_audit", "verification"),
+    ("verification", "verification"),
+    ("audit", "verification"),
+    ("status_reason", "status_reason"),
+    ("answer_status", "status"),
+    ("unanswered_parts", "unanswered"),
+    ("unanswered", "unanswered"),
+    ("undetermined", "unanswered"),
+    ("case_identifiers", "case_id"),
+    ("case_id", "case_id"),
+    ("status", "status"),
+    ("state", "status"),
+    ("query_result", "queries"),
+    ("executed_quer", "queries"),
+    ("queries", "queries"),
+    ("query", "queries"),
+    ("export", "exports"),
+    ("artifact", "exports"),
+    ("produced_file", "exports"),
+    ("citation", "references"),
+    ("reference", "references"),
+    ("bibliograph", "references"),
+    ("evidence", "evidence"),
+    ("sources", "evidence"),
+    ("source_map", "evidence"),
+    ("anchor", "evidence"),
+    ("provenance", "evidence"),
+    ("locator", "evidence"),
+    ("source", "source"),
+    ("claim", "claims"),
+    ("assertion", "claims"),
+    ("conclusion", "claims"),
+    ("finding", "claims"),
+    ("uncertain", "uncertainties"),
+    ("limit", "uncertainties"),
+    ("open_question", "uncertainties"),
+    ("human_review", "uncertainties"),
+    ("human_confirm", "uncertainties"),
+    ("conflict", "uncertainties"),
+    ("exception", "uncertainties"),
+    ("boundar", "uncertainties"),
+    ("align", "alignments"),
+    ("alias", "alignments"),
+    ("entit", "entities"),
+    ("node", "entities"),
+    ("knowledge", "result"),
+    ("relation", "relations"),
+    ("edge", "relations"),
+    ("triple", "relations"),
+    ("answer", "queries"),
+    ("qa", "queries"),
+    ("question", "questions"),
+    ("main_result", "result"),
+    ("deliverable", "result"),
+    ("report", "result"),
+    ("output_text", "result"),
+    ("graph", "result"),
+    ("result", "result"),
+    ("summary", "summary"),
+    ("abstract", "summary"),
+    ("overview", "summary"),
+    ("preserved", "preserved"),
+    ("retained", "preserved"),
+    ("unchanged", "preserved"),
+    ("coverage", "coverage"),
+    ("scope", "coverage"),
+    ("quality", "quality"),
+    ("metric", "quality"),
+    ("score", "quality"),
+    ("statistic", "quality"),
+    ("change", "change_log"),
+    ("decision", "change_log"),
+    ("modification", "change_log"),
+    ("history", "change_log"),
+    ("incremental", "change_log"),
+    ("log", "change_log"),
+    ("glossary", "glossary"),
+    ("term", "glossary"),
+    ("metadata", "metadata"),
+    ("publication_info", "metadata"),
+)
+
 
 def detect_chinese_preference(task_instruction: str, output_contract: Any) -> bool:
     """Return True when the case instructions or contract schema are written in Chinese."""
@@ -159,6 +254,17 @@ def classify_ontology_domain(kind: EntityKind, text: str) -> str:
         if cue_kind is kind and any(token in lowered for token in keywords):
             return domain_tag
     return DEFAULT_DOMAIN_BY_KIND.get(kind, "BFO/Entity")
+
+
+def trim_on_word_boundary(text: str, limit: int) -> str:
+    """Trim descriptive prose cleanly on a word/clause boundary with zero ellipsis."""
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    head = cleaned[:limit]
+    if " " in head:
+        head = head.rsplit(" ", 1)[0].strip(" ,;:-")
+    return head or cleaned[:limit].strip()
 
 
 @dataclass(slots=True)
@@ -212,8 +318,8 @@ class EvidenceAnchor:
     verified: bool = True
     match_mode: str = "exact"
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, include_quote_alias: bool = True) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "source_id": self.source_id,
             "paragraph_id": self.locator,
             "locator": self.locator,
@@ -223,6 +329,9 @@ class EvidenceAnchor:
             "verified": self.verified,
             "match_mode": self.match_mode,
         }
+        if include_quote_alias:
+            data["quote"] = self.verbatim_quote
+        return data
 
 
 @dataclass(slots=True)
@@ -322,6 +431,7 @@ class QueryAnswer:
     matched_edge_ids: list[str] = field(default_factory=list)
     evidence: list[EvidenceAnchor] = field(default_factory=list)
     undetermined_notes: list[str] = field(default_factory=list)
+    terms: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -374,6 +484,9 @@ class CorpusBundle:
     formula_checks: list[FormulaAuditItem] = field(default_factory=list)
     missing_artifacts: list[UncertaintyRecord] = field(default_factory=list)
     ingestion_notes: list[str] = field(default_factory=list)
+    files_read: list[str] = field(default_factory=list)
+    files_not_read: list[dict[str, str]] = field(default_factory=list)
+    requested_queries: list[dict[str, Any]] = field(default_factory=list)
     has_real_pdf: bool = False
     case_missing: bool = False
     case_empty: bool = False
@@ -383,25 +496,31 @@ class CorpusBundle:
     def paragraph_map(self) -> dict[tuple[str, str], ParagraphRecord]:
         return {p.key(): p for p in self.paragraphs}
 
+    def total_chars(self) -> int:
+        return sum(len(p.text) for p in self.paragraphs)
+
 
 @dataclass(slots=True)
 class GraphBundle:
     nodes: list[ConceptNode] = field(default_factory=list)
     edges: list[ReifiedEdge] = field(default_factory=list)
     alignments: list[AlignmentRecord] = field(default_factory=list)
+    conflicts: list[dict[str, Any]] = field(default_factory=list)
     rejected_cooccurrences: list[dict[str, Any]] = field(default_factory=list)
     queries: list[QueryAnswer] = field(default_factory=list)
     uncertainties: list[UncertaintyRecord] = field(default_factory=list)
     claims: list[dict[str, Any]] = field(default_factory=list)
     incremental_log: dict[str, Any] = field(default_factory=dict)
     audit_report: dict[str, Any] = field(default_factory=dict)
+    rejected_agent_entries: list[dict[str, Any]] = field(default_factory=list)
+    adopted_existing_keys: list[str] = field(default_factory=list)
     agent_adopted: bool = False
     agent_contract_fields: dict[str, Any] = field(default_factory=dict)
-    agent_deliverable: str = ""
+    agent_deliverable: str | dict[str, Any] = ""
 
 
 class ContractResolver:
-    """Interprets arbitrary output_contract shapes and picks compliant status tokens."""
+    """Interprets dict, list-of-str, list-of-dict, and JSON-Schema output_contract forms."""
 
     POSITIVE_CANDIDATES: tuple[str, ...] = ("answered", "complete", "completed", "ok", "success")
     MISSING_CANDIDATES: tuple[str, ...] = ("input_error", "missing_input", "error", "insufficient_evidence")
@@ -410,40 +529,94 @@ class ContractResolver:
 
     def __init__(self, raw_contract: Any) -> None:
         self.raw_contract = raw_contract
-        self.fields: dict[str, str] = self._normalize_fields(raw_contract)
+        self.field_specs: dict[str, Any] = self._extract_specs(raw_contract)
+        self.fields: dict[str, str] = {k: self._describe_spec(v) for k, v in self.field_specs.items()}
+        self.path_outputs: dict[str, str] = self._extract_path_outputs(self.field_specs)
         self.allowed_statuses: tuple[str, ...] = self._parse_status_enum()
 
     @staticmethod
-    def _normalize_fields(raw: Any) -> dict[str, str]:
+    def _extract_specs(raw: Any) -> dict[str, Any]:
+        default_specs: dict[str, Any] = {
+            "case_id": "string",
+            "status": "answered|partial|insufficient_evidence|input_error",
+            "result": "structured knowledge graph result",
+            "claims": "evidence-backed claims",
+            "evidence": "verbatim source anchors",
+            "uncertainties": "unreported items and conflicts",
+        }
         match raw:
             case dict() as mapping if mapping:
+                if "properties" in mapping and isinstance(mapping["properties"], dict) and mapping["properties"]:
+                    return {str(k): v for k, v in mapping["properties"].items() if str(k).strip()}
                 if "required_fields" in mapping and isinstance(mapping["required_fields"], list):
-                    return {str(k): "required" for k in mapping["required_fields"] if str(k).strip()}
-                if "fields" in mapping and isinstance(mapping["fields"], dict):
-                    return {str(k): str(v) for k, v in mapping["fields"].items()}
+                    return ContractResolver._from_sequence(mapping["required_fields"]) or default_specs
+                if "fields" in mapping and isinstance(mapping["fields"], dict) and mapping["fields"]:
+                    return {str(k): v for k, v in mapping["fields"].items() if str(k).strip()}
                 if "fields" in mapping and isinstance(mapping["fields"], list):
-                    return {str(k): "required" for k in mapping["fields"] if str(k).strip()}
-                return {str(k): str(v) for k, v in mapping.items()}
+                    return ContractResolver._from_sequence(mapping["fields"]) or default_specs
+                return {str(k): v for k, v in mapping.items() if str(k).strip()}
             case list() as seq if seq:
-                return {str(item): "required" for item in seq if str(item).strip()}
+                return ContractResolver._from_sequence(seq) or default_specs
             case _:
-                return {
-                    "case_id": "string",
-                    "status": "answered|partial|insufficient_evidence|input_error",
-                    "result": "structured knowledge graph result",
-                    "claims": "evidence-backed claims",
-                    "evidence": "verbatim source anchors",
-                    "uncertainties": "unreported items and conflicts",
-                }
+                return default_specs
+
+    @staticmethod
+    def _from_sequence(seq: list[Any]) -> dict[str, Any]:
+        parsed: dict[str, Any] = {}
+        for item in seq:
+            if isinstance(item, str) and item.strip():
+                parsed[item.strip()] = "required"
+            elif isinstance(item, dict):
+                key = item.get("name") or item.get("key") or item.get("field")
+                if key and str(key).strip():
+                    parsed[str(key).strip()] = item
+        return parsed
+
+    @staticmethod
+    def _describe_spec(spec: Any) -> str:
+        if isinstance(spec, dict):
+            parts = [
+                str(spec.get("description") or ""),
+                str(spec.get("type") or ""),
+                "|".join(str(x) for x in (spec.get("enum") or [])) if isinstance(spec.get("enum"), list) else "",
+            ]
+            return " ".join(p for p in parts if p).strip() or "required"
+        return "" if spec is None else str(spec)
+
+    @staticmethod
+    def _extract_path_outputs(specs: dict[str, Any]) -> dict[str, str]:
+        paths: dict[str, str] = {}
+        for key, spec in specs.items():
+            if isinstance(spec, dict) and str(spec.get("type") or "").lower() == "path":
+                target = str(spec.get("path") or spec.get("filename") or f"{key}.json").strip()
+                if target:
+                    paths[key] = target
+        return paths
 
     def _parse_status_enum(self) -> tuple[str, ...]:
-        desc = self.fields.get("status", "")
-        if "|" in desc:
-            tokens = [tok.strip().strip("'\"") for tok in re.split(r"[|,/;\s]+", desc) if tok.strip()]
-            known = tuple(tok for tok in tokens if re.fullmatch(r"[a-z][a-z0-9_]{1,31}", tok))
-            if known:
-                return known
+        for key in ("status", "answer_status", "state"):
+            if key not in self.field_specs:
+                continue
+            spec = self.field_specs[key]
+            if isinstance(spec, dict) and isinstance(spec.get("enum"), list):
+                tokens = tuple(str(x).strip() for x in spec["enum"] if str(x).strip())
+                if tokens:
+                    return tokens
+            desc = self.fields.get(key, "")
+            if "|" in desc or "/" in desc:
+                tokens = [tok.strip().strip("'\"") for tok in re.split(r"[|,/;\s]+", desc) if tok.strip()]
+                known = tuple(tok for tok in tokens if re.fullmatch(r"[a-z][a-z0-9_]{1,31}", tok))
+                if known:
+                    return known
         return ()
+
+    @staticmethod
+    def classify_key(key: str) -> str:
+        low = (key or "").lower().strip()
+        for needle, semantic in CONTRACT_SEMANTIC_RULES:
+            if needle in low:
+                return semantic
+        return "generic"
 
     def resolve_status(self, state: str) -> str:
         """Select a contract-valid status token for state in {normal, missing, empty, partial}."""

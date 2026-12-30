@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 import zlib
@@ -19,6 +20,7 @@ from kg_models import (
     ParagraphRecord,
     UncertaintyRecord,
     detect_chinese_preference,
+    trim_on_word_boundary,
 )
 
 # Guarded optional third-party imports (strict pure-stdlib fallback when absent)
@@ -55,10 +57,16 @@ OMITTED_DATA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+# Stop cleanly before parenthetical prose notes (" (refer..."), "with ...", or sentence punctuation; keep math parens like exp(-E_a / (k_B * T))
 LINEARIZED_FORMULA_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9_]*\s*(?:\*\s*[A-Za-z0-9_]+)?\s*=\s*[^.;,\n]{3,64})",
+    r"([A-Za-z][A-Za-z0-9_]*(?:\s*\*\s*[A-Za-z0-9_]+)?\s*=\s*[^.;,\n]+?)(?=\s+(?:with|where|for|when)\b|\s+\((?:refer|see|note|from|in|jats)|[.;,\n]|$)",
+    re.IGNORECASE,
 )
-JATS_SUBSUP_RE = re.compile(r"<(?:sub|sup|inline-formula|disp-formula)\b[^>]*>.*?</(?:sub|sup|inline-formula|disp-formula)>", re.DOTALL | re.IGNORECASE)
+JATS_SUBSUP_RE = re.compile(
+    r"<(?:sub|sup|inline-formula|disp-formula)\b[^>]*>.*?</(?:sub|sup|inline-formula|disp-formula)>",
+    re.DOTALL | re.IGNORECASE,
+)
+SKIP_DIRS: frozenset[str] = frozenset({"__pycache__", ".git", ".svn", ".hg", "node_modules"})
 
 
 def _shingles(text: str, width: int = 4) -> set[tuple[str, ...]]:
@@ -149,17 +157,18 @@ def extract_pdf_pages(pdf_path: Path) -> tuple[list[tuple[int, str]], str]:
 
 
 def _iter_input_files(base_dir: Path) -> Iterator[Path]:
-    """Yield candidate material files under base_dir, materials/, and artifacts/."""
-    roots = [base_dir]
-    for sub in ("materials", "artifacts"):
-        cand = base_dir / sub
-        if cand.is_dir():
-            roots.append(cand)
+    """Recursively yield candidate material files under base_dir without descending into junk dirs."""
     seen: set[Path] = set()
-    for root in roots:
-        for item in sorted(root.iterdir()):
-            if item.is_file() and item.resolve() not in seen:
-                seen.add(item.resolve())
+    for root_str, dirnames, filenames in os.walk(base_dir):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS)
+        root_p = Path(root_str)
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            item = root_p / fname
+            resolved = item.resolve()
+            if item.is_file() and resolved not in seen:
+                seen.add(resolved)
                 yield item
 
 
@@ -169,10 +178,12 @@ class CorpusLoader:
     RESERVED_NAMES: frozenset[str] = frozenset({
         "case.json",
         "task.md",
+        "task.txt",
         "corpus-manifest.json",
         "agent_judgement.example.json",
         "agent_judgement.json",
         "agent_graph.json",
+        "agent_graph_template.json",
         "result.json",
     })
 
@@ -209,9 +220,11 @@ class CorpusLoader:
         output_contract = raw_case.get("output_contract") if isinstance(raw_case.get("output_contract"), (dict, list)) else {}
 
         if base_dir is not None and not task_instruction:
-            task_md = base_dir / "task.md"
-            if task_md.is_file():
-                task_instruction = task_md.read_text(encoding="utf-8", errors="replace").strip()
+            for tname in ("task.md", "task.txt"):
+                task_md = base_dir / tname
+                if task_md.is_file():
+                    task_instruction = task_md.read_text(encoding="utf-8", errors="replace").strip()
+                    break
 
         is_empty_case = (not raw_case) and (base_dir is None or not any(
             p.name.lower() not in self.RESERVED_NAMES for p in _iter_input_files(base_dir)
@@ -229,36 +242,48 @@ class CorpusLoader:
 
         all_files = list(_iter_input_files(base_dir))
         file_to_source: dict[str, str] = {}
-        self._load_manifest(base_dir, bundle, file_to_source)
+        self._load_manifest(all_files, bundle, file_to_source)
 
-        # Prioritize structured JSON materials before mirrors/markdown/xml/pdf
         ordered_files = sorted(all_files, key=self._ingest_priority)
-        jats_xml_blobs: list[tuple[str, str]] = []
+        jats_xml_blobs: list[tuple[str, Path, str]] = []
         seen_para_keys: set[tuple[str, str]] = set()
         seen_text_sigs: dict[str, tuple[str, str]] = {}
 
         for path in ordered_files:
             low_name = path.name.lower()
-            if low_name in self.RESERVED_NAMES or low_name.startswith("."):
+            if low_name in self.RESERVED_NAMES or low_name.startswith("agent_judgement"):
+                continue
+            if low_name in {"queries.json", "query-set.json"}:
+                self._ingest_requested_queries(path, bundle)
                 continue
             if low_name.endswith(".xml") or "jats" in low_name or "publisher" in low_name:
-                jats_xml_blobs.append((path.name, path.read_text(encoding="utf-8", errors="replace")))
+                blob = path.read_text(encoding="utf-8", errors="replace")
+                jats_xml_blobs.append((path.name, path, blob))
+                bundle.files_read.append(path.name)
                 continue
             suffix = path.suffix.lower()
             match suffix:
                 case ".json":
                     self._ingest_json_material(path, bundle, file_to_source, seen_para_keys, seen_text_sigs)
+                case ".jsonl" | ".ndjson":
+                    self._ingest_jsonl_material(path, bundle, file_to_source, seen_para_keys, seen_text_sigs)
                 case ".md" | ".txt":
                     self._ingest_text_or_mirror(path, bundle, file_to_source, seen_para_keys)
-                case ".csv":
-                    self._ingest_csv_material(path, bundle, file_to_source, seen_para_keys)
+                case ".csv" | ".tsv":
+                    self._ingest_tabular_material(path, bundle, file_to_source, seen_para_keys, delimiter="\t" if suffix == ".tsv" else ",")
+                case ".bib" | ".ris":
+                    self._ingest_bib_or_ris(path, bundle, file_to_source, seen_para_keys)
                 case ".pdf":
                     self._ingest_pdf_material(path, bundle, file_to_source, seen_para_keys)
                 case _:
-                    continue
+                    bundle.files_not_read.append({"file": path.name, "reason": f"unsupported_extension:{suffix or 'none'}"})
 
-        self._audit_jats_formulas(bundle, jats_xml_blobs)
+        # Fallback: ingest JATS XML paragraphs if an XML file belongs to a source with no JSON paragraphs yet
+        self._ingest_jats_xml_fallback(jats_xml_blobs, bundle, file_to_source, seen_para_keys)
+        self._audit_jats_formulas(bundle, [(n, b) for n, _, b in jats_xml_blobs])
         self._scan_omitted_artifacts(bundle)
+        bundle.files_read = list(dict.fromkeys(bundle.files_read))
+
         if not bundle.paragraphs:
             bundle.case_empty = True
             bundle.ingestion_notes.append("No readable scientific material paragraphs found in input directory.")
@@ -270,7 +295,13 @@ class CorpusLoader:
             return case_path, case_path.parent if case_path.parent.is_dir() else None
         if input_dir is not None and case_path is None:
             candidate = input_dir / "case.json"
-            return (candidate if candidate.is_file() else None), input_dir
+            if candidate.is_file():
+                return candidate, input_dir
+            if input_dir.is_dir():
+                for found in _iter_input_files(input_dir):
+                    if found.name.lower() == "case.json":
+                        return found, input_dir
+            return None, input_dir
         return case_path, input_dir
 
     @staticmethod
@@ -282,44 +313,58 @@ class CorpusLoader:
             return (1, name)
         if name == "material.json":
             return (2, name)
-        if path.suffix.lower() == ".json":
+        if path.suffix.lower() in {".json", ".jsonl", ".ndjson"}:
             return (3, name)
         if path.suffix.lower() in {".md", ".txt"} and "jats" not in name and "publisher" not in name:
             return (4, name)
-        if path.suffix.lower() in {".csv", ".pdf"}:
+        if path.suffix.lower() in {".csv", ".tsv", ".bib", ".ris", ".pdf"}:
             return (5, name)
         return (6, name)
 
+    @staticmethod
+    def _extract_manifest_entries(data: Any) -> list[dict[str, Any]]:
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+        if not isinstance(data, dict):
+            return []
+        for list_key in ("papers", "documents", "sources", "corpus", "items", "entries", "materials"):
+            if isinstance(data.get(list_key), list):
+                return [x for x in data[list_key] if isinstance(x, dict)]
+        found: list[dict[str, Any]] = []
+        for role_key in ("primary", "secondary", "paper_1", "paper_2", "paper1", "paper2"):
+            sub = data.get(role_key)
+            if isinstance(sub, dict):
+                copied = dict(sub)
+                copied.setdefault("source_id", role_key)
+                found.append(copied)
+        return found
+
     def _load_manifest(
         self,
-        base_dir: Path,
+        all_files: list[Path],
         bundle: CorpusBundle,
         file_to_source: dict[str, str],
     ) -> None:
-        manifest_path = None
-        for cand in (base_dir / "corpus-manifest.json", base_dir / "materials" / "corpus-manifest.json"):
-            if cand.is_file():
-                manifest_path = cand
-                break
+        manifest_path = next((p for p in all_files if "manifest" in p.name.lower() and p.suffix.lower() == ".json"), None)
         if manifest_path is None:
             return
         data = _read_json_safe(manifest_path)
-        if not isinstance(data, dict):
+        if not isinstance(data, (dict, list)):
             return
+        bundle.files_read.append(manifest_path.name)
 
-        root_doi = str(data.get("doi") or "").strip()
-        root_title = str(data.get("title") or "").strip()
-        root_authors = [str(a) for a in (data.get("authors") or []) if str(a).strip()]
-        entries = data.get("papers") or data.get("documents") or data.get("sources") or []
-        if not isinstance(entries, list):
-            return
-
+        root_doi = str(data.get("doi") or "").strip() if isinstance(data, dict) else ""
+        root_title = str(data.get("title") or "").strip() if isinstance(data, dict) else ""
+        root_authors = (
+            [str(a) for a in (data.get("authors") or []) if str(a).strip()]
+            if isinstance(data, dict)
+            else []
+        )
+        entries = self._extract_manifest_entries(data)
         for idx, item in enumerate(entries):
-            if not isinstance(item, dict):
-                continue
-            sid = str(item.get("source_id") or item.get("id") or f"paper_{idx + 1}").strip()
+            sid = str(item.get("source_id") or item.get("paper_id") or item.get("id") or item.get("role") or f"paper_{idx + 1}").strip()
             is_primary = idx == 0
-            # Strict Mode-C metadata isolation: root DOI/title/authors belong ONLY to paper 1!
+            # Strict Mode-C metadata isolation: root DOI/title/authors belong ONLY to paper 1
             doi = str(item.get("doi") or (root_doi if is_primary else "")).strip()
             title = str(item.get("title") or (root_title if is_primary else "")).strip()
             raw_authors = item.get("authors")
@@ -328,7 +373,19 @@ class CorpusLoader:
                 if isinstance(raw_authors, list)
                 else (list(root_authors) if is_primary else [])
             )
-            files = [str(f) for f in (item.get("files") or []) if str(f).strip()]
+            files: list[str] = []
+            for fk in ("file", "path", "filename", "source_file", "material_file", "xml_file"):
+                fv = item.get(fk)
+                if isinstance(fv, str) and fv.strip():
+                    files.append(Path(fv.strip()).name)
+            if isinstance(item.get("files"), list):
+                for fv in item["files"]:
+                    if isinstance(fv, str) and fv.strip():
+                        files.append(Path(fv.strip()).name)
+                    elif isinstance(fv, dict) and fv.get("path"):
+                        files.append(Path(str(fv["path"])).name)
+            files = list(dict.fromkeys(files))
+
             note = (
                 "Primary paper; root manifest metadata applies exclusively here."
                 if is_primary
@@ -340,15 +397,14 @@ class CorpusLoader:
                 title=title,
                 authors=authors,
                 license_name=str(item.get("license") or "").strip(),
-                source_hash=str(item.get("source_hash") or item.get("sha256") or "").strip(),
+                source_hash=str(item.get("source_hash") or item.get("sha256") or item.get("hash") or "").strip(),
                 declared_files=files,
                 is_primary=is_primary,
                 metadata_note=note,
             )
             for fname in files:
-                file_to_source[Path(fname).name.lower()] = sid
+                file_to_source[fname.lower()] = sid
 
-        # Verify no accidental duplication of primary root DOI into secondary papers
         primary_dois = {p.doi for p in bundle.papers.values() if p.is_primary and p.doi}
         for paper in bundle.papers.values():
             if not paper.is_primary and paper.doi and paper.doi in primary_dois:
@@ -368,7 +424,56 @@ class CorpusLoader:
             if not paper.title and meta_obj.get("title"):
                 paper.title = str(meta_obj["title"]).strip()
             if not paper.doi and meta_obj.get("doi"):
-                paper.doi = str(meta_obj["doi"]).strip()
+                cand_doi = str(meta_obj["doi"]).strip()
+                primary_dois = {p.doi for p in bundle.papers.values() if p.is_primary and p.doi}
+                if paper.is_primary or cand_doi not in primary_dois:
+                    paper.doi = cand_doi
+
+    @staticmethod
+    def _ingest_requested_queries(path: Path, bundle: CorpusBundle) -> None:
+        data = _read_json_safe(path)
+        if isinstance(data, list):
+            bundle.requested_queries.extend(x for x in data if isinstance(x, dict))
+        elif isinstance(data, dict) and isinstance(data.get("queries"), list):
+            bundle.requested_queries.extend(x for x in data["queries"] if isinstance(x, dict))
+        bundle.files_read.append(path.name)
+
+    def _record_paragraph(
+        self,
+        bundle: CorpusBundle,
+        seen_para_keys: set[tuple[str, str]],
+        seen_text_sigs: dict[str, tuple[str, str]],
+        raw_p: dict[str, Any],
+        fallback_sid: str,
+        idx: int,
+        origin_name: str,
+        parent_meta: dict[str, Any] | None,
+    ) -> None:
+        sid = str(raw_p.get("source_id") or raw_p.get("paper_id") or fallback_sid or Path(origin_name).stem).strip()
+        pid = str(raw_p.get("paragraph_id") or raw_p.get("id") or f"{sid}-p{idx + 1}").strip()
+        text = str(raw_p.get("text") or raw_p.get("content") or "").strip()
+        if not text:
+            return
+        self._ensure_paper(bundle, sid, parent_meta)
+        norm_sig = re.sub(r"\s+", " ", text.lower())
+        key = (sid, pid)
+        if key in seen_para_keys:
+            return
+        if norm_sig in seen_text_sigs and seen_text_sigs[norm_sig][0] == sid:
+            return
+        seen_para_keys.add(key)
+        seen_text_sigs[norm_sig] = key
+        bundle.paragraphs.append(
+            ParagraphRecord(
+                source_id=sid,
+                paragraph_id=pid,
+                section=str(raw_p.get("section") or raw_p.get("heading") or "Body").strip(),
+                text=text,
+                file_origin=origin_name,
+                locator_kind=LocatorKind.JATS_PARAGRAPH_ID,
+                pdf_page=None,
+            )
+        )
 
     def _ingest_json_material(
         self,
@@ -380,57 +485,53 @@ class CorpusLoader:
     ) -> None:
         data = _read_json_safe(path)
         if data is None:
+            bundle.files_not_read.append({"file": path.name, "reason": "json_parse_failed"})
             return
+        bundle.files_read.append(path.name)
         default_sid = file_to_source.get(path.name.lower())
-
-        def _consume_para(raw_p: dict[str, Any], fallback_sid: str, idx: int, parent_meta: dict[str, Any] | None) -> None:
-            sid = str(raw_p.get("source_id") or raw_p.get("paper_id") or fallback_sid or path.stem).strip()
-            pid = str(raw_p.get("paragraph_id") or raw_p.get("id") or f"{sid}-p{idx + 1}").strip()
-            text = str(raw_p.get("text") or raw_p.get("content") or "").strip()
-            if not text:
-                return
-            self._ensure_paper(bundle, sid, parent_meta)
-            norm_sig = re.sub(r"\s+", " ", text.lower())
-            key = (sid, pid)
-            if key in seen_para_keys:
-                return
-            if norm_sig in seen_text_sigs and seen_text_sigs[norm_sig][0] == sid:
-                return
-            seen_para_keys.add(key)
-            seen_text_sigs[norm_sig] = key
-            bundle.paragraphs.append(
-                ParagraphRecord(
-                    source_id=sid,
-                    paragraph_id=pid,
-                    section=str(raw_p.get("section") or raw_p.get("heading") or "Body").strip(),
-                    text=text,
-                    file_origin=path.name,
-                    locator_kind=LocatorKind.JATS_PARAGRAPH_ID,
-                    pdf_page=None,
-                )
-            )
 
         if isinstance(data, dict):
             top_sid = str(data.get("source_id") or default_sid or path.stem).strip()
             if isinstance(data.get("paragraphs"), list):
                 for idx, para in enumerate(data["paragraphs"]):
                     if isinstance(para, dict):
-                        _consume_para(para, top_sid, idx, data)
+                        self._record_paragraph(bundle, seen_para_keys, seen_text_sigs, para, top_sid, idx, path.name, data)
             elif isinstance(data.get("documents"), list):
                 for doc in data["documents"]:
                     if isinstance(doc, dict):
                         dsid = str(doc.get("source_id") or top_sid)
                         for idx, para in enumerate(doc.get("paragraphs") or []):
                             if isinstance(para, dict):
-                                _consume_para(para, dsid, idx, doc)
+                                self._record_paragraph(bundle, seen_para_keys, seen_text_sigs, para, dsid, idx, path.name, doc)
             elif isinstance(data.get("sections"), list):
                 for idx, sec in enumerate(data["sections"]):
                     if isinstance(sec, dict):
-                        _consume_para(sec, top_sid, idx, data)
+                        self._record_paragraph(bundle, seen_para_keys, seen_text_sigs, sec, top_sid, idx, path.name, data)
         elif isinstance(data, list):
             for idx, item in enumerate(data):
                 if isinstance(item, dict) and ("text" in item or "content" in item):
-                    _consume_para(item, default_sid or path.stem, idx, None)
+                    self._record_paragraph(bundle, seen_para_keys, seen_text_sigs, item, default_sid or path.stem, idx, path.name, None)
+
+    def _ingest_jsonl_material(
+        self,
+        path: Path,
+        bundle: CorpusBundle,
+        file_to_source: dict[str, str],
+        seen_para_keys: set[tuple[str, str]],
+        seen_text_sigs: dict[str, tuple[str, str]],
+    ) -> None:
+        raw_lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        default_sid = file_to_source.get(path.name.lower()) or path.stem
+        bundle.files_read.append(path.name)
+        for idx, line in enumerate(raw_lines):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict) and ("text" in obj or "content" in obj):
+                self._record_paragraph(bundle, seen_para_keys, seen_text_sigs, obj, default_sid, idx, path.name, None)
 
     def _ingest_text_or_mirror(
         self,
@@ -441,10 +542,11 @@ class CorpusLoader:
     ) -> None:
         raw_text = path.read_text(encoding="utf-8", errors="replace").strip()
         if not raw_text:
+            bundle.files_not_read.append({"file": path.name, "reason": "empty_text_file"})
             return
+        bundle.files_read.append(path.name)
         mapped_sid = file_to_source.get(path.name.lower())
 
-        # Check manifest-declared mirror (same paper already has JSON paragraphs)
         if mapped_sid and any(p.source_id == mapped_sid for p in bundle.paragraphs):
             reason = (
                 f"在 corpus-manifest.json 中归属同一论文来源 {mapped_sid} 的同篇格式副本，已剔除，不计入跨篇独立证据。"
@@ -459,7 +561,6 @@ class CorpusLoader:
             })
             return
 
-        # Content-based same-paper multi-format mirror detector
         cand_shingles = _shingles(raw_text)
         by_paper_text: dict[str, list[str]] = {}
         for para in bundle.paragraphs:
@@ -513,17 +614,20 @@ class CorpusLoader:
                 )
             )
 
-    def _ingest_csv_material(
+    def _ingest_tabular_material(
         self,
         path: Path,
         bundle: CorpusBundle,
         file_to_source: dict[str, str],
         seen_para_keys: set[tuple[str, str]],
+        delimiter: str = ",",
     ) -> None:
         raw_text = path.read_text(encoding="utf-8", errors="replace")
-        rows = list(csv.DictReader(io.StringIO(raw_text)))
+        rows = list(csv.DictReader(io.StringIO(raw_text), delimiter=delimiter))
         if not rows:
+            bundle.files_not_read.append({"file": path.name, "reason": "empty_tabular_file"})
             return
+        bundle.files_read.append(path.name)
         sid = file_to_source.get(path.name.lower()) or path.stem
         self._ensure_paper(bundle, sid, {"title": path.stem})
         for idx, row in enumerate(rows[:60], start=1):
@@ -546,6 +650,40 @@ class CorpusLoader:
                 )
             )
 
+    def _ingest_bib_or_ris(
+        self,
+        path: Path,
+        bundle: CorpusBundle,
+        file_to_source: dict[str, str],
+        seen_para_keys: set[tuple[str, str]],
+    ) -> None:
+        raw_text = path.read_text(encoding="utf-8", errors="replace").strip()
+        if not raw_text:
+            return
+        bundle.files_read.append(path.name)
+        sid = file_to_source.get(path.name.lower()) or path.stem
+        self._ensure_paper(bundle, sid, {"title": path.stem})
+        entries = re.split(r"\n(?=@)|\nER\s*-", raw_text)
+        for idx, chunk in enumerate(entries[:40], start=1):
+            cleaned = re.sub(r"\s+", " ", chunk).strip()
+            if len(cleaned) < 16:
+                continue
+            pid = f"bib-{idx:03d}"
+            if (sid, pid) in seen_para_keys:
+                continue
+            seen_para_keys.add((sid, pid))
+            bundle.paragraphs.append(
+                ParagraphRecord(
+                    source_id=sid,
+                    paragraph_id=pid,
+                    section="Bibliography",
+                    text=cleaned[:360],
+                    file_origin=path.name,
+                    locator_kind=LocatorKind.BIB_ENTRY,
+                    pdf_page=None,
+                )
+            )
+
     def _ingest_pdf_material(
         self,
         path: Path,
@@ -557,6 +695,7 @@ class CorpusLoader:
         self._ensure_paper(bundle, sid, {"title": path.stem})
         pages, backend = extract_pdf_pages(path)
         if not pages:
+            bundle.files_not_read.append({"file": path.name, "reason": f"pdf_no_text_layer:{backend}"})
             bundle.missing_artifacts.append(
                 UncertaintyRecord(
                     kind="pdf_unreadable_or_scanned",
@@ -568,6 +707,7 @@ class CorpusLoader:
                 )
             )
             return
+        bundle.files_read.append(path.name)
         bundle.has_real_pdf = True
         for page_no, page_text in pages:
             for p_idx, block in enumerate(re.split(r"\n\s*\n", page_text), start=1):
@@ -590,6 +730,55 @@ class CorpusLoader:
                     )
                 )
 
+    def _ingest_jats_xml_fallback(
+        self,
+        xml_blobs: list[tuple[str, Path, str]],
+        bundle: CorpusBundle,
+        file_to_source: dict[str, str],
+        seen_para_keys: set[tuple[str, str]],
+    ) -> None:
+        """Ingest JATS <p id=...> paragraphs ONLY when no JSON already supplied paragraphs for that paper."""
+        existing_sids = {p.source_id for p in bundle.paragraphs}
+        for fname, path, blob in xml_blobs:
+            if path.suffix.lower() != ".xml":
+                continue
+            sid = file_to_source.get(fname.lower()) or path.stem
+            if sid in existing_sids:
+                continue
+            try:
+                parser_mod = _lxml_etree if _lxml_etree is not None else ET
+                root = parser_mod.fromstring(blob.encode("utf-8"))
+            except Exception:
+                continue
+            extracted: list[tuple[str, str]] = []
+            for idx, elem in enumerate(root.iter(), start=1):
+                tag = str(elem.tag).split("}")[-1].lower()
+                if tag != "p":
+                    continue
+                txt = re.sub(r"\s+", " ", "".join(elem.itertext())).strip()
+                if len(txt) < 12:
+                    continue
+                pid = str(elem.attrib.get("id") or f"xml-p{idx}").strip()
+                extracted.append((pid, txt))
+            if not extracted:
+                continue
+            self._ensure_paper(bundle, sid, {"title": path.stem})
+            for pid, txt in extracted:
+                if (sid, pid) in seen_para_keys:
+                    continue
+                seen_para_keys.add((sid, pid))
+                bundle.paragraphs.append(
+                    ParagraphRecord(
+                        source_id=sid,
+                        paragraph_id=pid,
+                        section="JATS-XML",
+                        text=txt,
+                        file_origin=fname,
+                        locator_kind=LocatorKind.JATS_PARAGRAPH_ID,
+                        pdf_page=None,
+                    )
+                )
+
     def _audit_jats_formulas(self, bundle: CorpusBundle, xml_blobs: list[tuple[str, str]]) -> None:
         """Cross-check linearized inline equations against publisher JATS XML sub/sup markup."""
         xml_snippets: list[str] = []
@@ -600,7 +789,7 @@ class CorpusLoader:
                     parser_mod = _lxml_etree if _lxml_etree is not None else ET
                     root = parser_mod.fromstring(blob.encode("utf-8"))
                     for elem in root.iter():
-                        tag = elem.tag.split("}")[-1].lower()
+                        tag = str(elem.tag).split("}")[-1].lower()
                         if tag in {"inline-formula", "disp-formula", "sub", "sup"}:
                             txt = "".join(elem.itertext()).strip()
                             if txt:
@@ -611,9 +800,8 @@ class CorpusLoader:
         for para in bundle.paragraphs:
             if not any(cue in para.text.lower() for cue in ("linearized", "formula", "equation", "subscripts", "jats", "exp(", "=")):
                 continue
-            matches = LINEARIZED_FORMULA_RE.findall(para.text)
-            for expr in matches[:3]:
-                compact_expr = expr.strip()
+            for match in LINEARIZED_FORMULA_RE.finditer(para.text):
+                compact_expr = match.group(1).strip(" ;:,")
                 if len(compact_expr) < 6 or not any(ch in compact_expr for ch in ("_", "^", "*", "/", "exp")):
                     continue
                 verified = bool(xml_snippets)
@@ -640,24 +828,30 @@ class CorpusLoader:
                         note=note,
                     )
                 )
+                break
 
     def _scan_omitted_artifacts(self, bundle: CorpusBundle) -> None:
         for para in bundle.paragraphs:
             for kind, pattern in OMITTED_DATA_PATTERNS:
-                if pattern.search(para.text):
-                    resolution = (
-                        "保留为未提供/未报告原始数据边界，严禁由摘要数值反推或臆造原始谱图、图像像素及附件数据。"
-                        if bundle.prefer_chinese
-                        else "Retained as explicit not_reported boundary; underlying raw/image values are not inferred."
+                if not pattern.search(para.text):
+                    continue
+                # Extract the exact clause/sentence mentioning omitted data cleanly (never mid-word)
+                clauses = [c.strip() for c in re.split(r"(?<=[.!?;。！？])\s+", para.text) if c.strip()]
+                matched_clause = next((c for c in clauses if pattern.search(c)), para.text)
+                detail_clean = trim_on_word_boundary(matched_clause, 210)
+                resolution = (
+                    "保留为未提供/未报告原始数据边界，严禁由摘要数值反推或臆造原始谱图、图像像素及附件数据。"
+                    if bundle.prefer_chinese
+                    else "Retained as explicit not_reported boundary; underlying raw/image values are not inferred."
+                )
+                bundle.missing_artifacts.append(
+                    UncertaintyRecord(
+                        kind=kind,
+                        item=f"{para.source_id}:{para.paragraph_id}",
+                        detail=detail_clean,
+                        resolution=resolution,
+                        source_ids=[para.source_id],
+                        locators=[para.paragraph_id],
                     )
-                    bundle.missing_artifacts.append(
-                        UncertaintyRecord(
-                            kind=kind,
-                            item=f"{para.source_id}:{para.paragraph_id}",
-                            detail=para.text[:180],
-                            resolution=resolution,
-                            source_ids=[para.source_id],
-                            locators=[para.paragraph_id],
-                        )
-                    )
-                    break
+                )
+                break

@@ -22,6 +22,10 @@ from kg_models import (
 
 WS_RE = re.compile(r"\s+")
 TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
+FAKE_PDF_PAGE_RE = re.compile(
+    r"(?:\b(?:pdf\s*page|page\s*\d+|p\.\s*\d+|pp\.\s*\d+)\b|第\s*\d+\s*页|页码\s*[:：]?\s*\d+)",
+    re.IGNORECASE,
+)
 
 
 def _collapse_ws(text: str) -> str:
@@ -59,8 +63,8 @@ def _snap_quote_to_paragraph(quote: str, para: ParagraphRecord) -> tuple[bool, s
                 best_score = recall
                 best_sent = sent.strip()
         if best_score >= 0.65 and best_sent:
-            snapped = best_sent if len(best_sent) <= 118 else best_sent[:118].rsplit(" ", 1)[0].strip()
-            return True, snapped or best_sent[:118], f"sentence_snapped({best_score:.2f})"
+            snapped = best_sent if len(best_sent) <= 210 else best_sent[:210].rsplit(" ", 1)[0].strip()
+            return True, snapped or best_sent[:210], f"sentence_snapped({best_score:.2f})"
 
     return False, cleaned, "unverified_mismatch"
 
@@ -199,20 +203,74 @@ class GraphVerifierAndQueryEngine:
             if e.predicate.value in TAXONOMIC_PREDICATES
         ])
 
-        # 3. Verify every EvidenceAnchor verbatim against indexed paragraphs + No-Fake-PDF guard
+        # 3. Verify every EvidenceAnchor verbatim + Fake-PDF-Page & Paper-1 DOI leak guards
         total_anchors = 0
         verified_anchors = 0
+        fake_pages_repaired = 0
+        doi_leaks_repaired = 0
         unverified_anchors: list[dict[str, Any]] = []
 
+        # 3a. Paper-1 root DOI leak guard on non-primary nodes
+        primary_papers = [p for p in corpus.papers.values() if p.is_primary and p.doi]
+        primary_dois = {p.doi.strip().lower() for p in primary_papers}
+        primary_sids = {p.source_id for p in primary_papers}
+        if primary_dois and len(corpus.papers) >= 2:
+            for node in graph.nodes:
+                node_doi = str(node.attributes.get("source_doi") or "").strip()
+                if not node_doi or node_doi.lower() not in primary_dois:
+                    continue
+                if node.source_ids and all(sid not in primary_sids for sid in node.source_ids):
+                    true_pm = corpus.papers.get(node.source_ids[0])
+                    node.attributes["source_doi"] = true_pm.doi if true_pm else ""
+                    doi_leaks_repaired += 1
+
+        def _find_paragraph_by_quote(quote_txt: str, pref_sid: str) -> ParagraphRecord | None:
+            norm_q = _collapse_ws(quote_txt).lower()
+            if len(norm_q) < 6:
+                return None
+            ordered_paras = [p for p in corpus.paragraphs if p.source_id == pref_sid] + [
+                p for p in corpus.paragraphs if p.source_id != pref_sid
+            ]
+            for cand_p in ordered_paras:
+                if norm_q in _collapse_ws(cand_p.text).lower():
+                    return cand_p
+            q_toks = set(TOKEN_RE.findall(norm_q))
+            if len(q_toks) < 3:
+                return None
+            best_p: ParagraphRecord | None = None
+            best_ov = 0.0
+            for cand_p in ordered_paras:
+                p_toks = set(TOKEN_RE.findall(cand_p.text.lower()))
+                if not p_toks:
+                    continue
+                ov = len(q_toks & p_toks) / len(q_toks)
+                if ov > best_ov:
+                    best_ov = ov
+                    best_p = cand_p
+            return best_p if best_ov >= 0.55 else None
+
         def _audit_anchor(anchor: EvidenceAnchor, owner_id: str) -> None:
-            nonlocal total_anchors, verified_anchors
+            nonlocal total_anchors, verified_anchors, fake_pages_repaired
             total_anchors += 1
             if not corpus.has_real_pdf:
                 anchor.pdf_page = None
+                if FAKE_PDF_PAGE_RE.search(anchor.locator or ""):
+                    recovered = _find_paragraph_by_quote(anchor.verbatim_quote, anchor.source_id)
+                    if recovered is not None:
+                        anchor.locator = recovered.paragraph_id
+                        anchor.source_id = recovered.source_id
+                    else:
+                        anchor.locator = "locator_unverified"
+                    fake_pages_repaired += 1
             para = para_by_key.get((anchor.source_id, anchor.locator))
             if para is None and anchor.locator in para_by_pid:
                 para = para_by_pid[anchor.locator][0]
                 anchor.source_id = para.source_id
+            if para is None and anchor.verbatim_quote:
+                para = _find_paragraph_by_quote(anchor.verbatim_quote, anchor.source_id)
+                if para is not None:
+                    anchor.source_id = para.source_id
+                    anchor.locator = para.paragraph_id
             if para is None:
                 anchor.verified = False
                 anchor.match_mode = "locator_not_found"
@@ -229,6 +287,35 @@ class GraphVerifierAndQueryEngine:
             else:
                 unverified_anchors.append({"owner": owner_id, "source_id": anchor.source_id, "locator": anchor.locator})
 
+        def _audit_serialized_evidence_list(raw_evs: Any, owner_id: str, fallback_sid: str) -> list[dict[str, Any]]:
+            audited: list[dict[str, Any]] = []
+            if not isinstance(raw_evs, list):
+                return audited
+            default_lkind = LocatorKind.PDF_PAGE_LINE if corpus.has_real_pdf else LocatorKind.JATS_PARAGRAPH_ID
+            for ev in raw_evs:
+                if not isinstance(ev, dict):
+                    continue
+                sid = str(ev.get("source_id") or fallback_sid).strip()
+                loc = str(ev.get("paragraph_id") or ev.get("locator") or "").strip()
+                quote = str(ev.get("verbatim_quote") or ev.get("quote") or "").strip()
+                try:
+                    lkind = LocatorKind(str(ev.get("locator_kind") or default_lkind.value))
+                except ValueError:
+                    lkind = default_lkind
+                pdf_p = ev.get("pdf_page") if (corpus.has_real_pdf and isinstance(ev.get("pdf_page"), int)) else None
+                anc = EvidenceAnchor(
+                    source_id=sid,
+                    locator=loc,
+                    locator_kind=lkind,
+                    verbatim_quote=quote,
+                    pdf_page=pdf_p,
+                    verified=False,
+                    match_mode="pending_verify",
+                )
+                _audit_anchor(anc, owner_id)
+                audited.append(anc.to_dict())
+            return audited
+
         for node in graph.nodes:
             for anc in node.provenance:
                 _audit_anchor(anc, node.node_id)
@@ -238,6 +325,43 @@ class GraphVerifierAndQueryEngine:
         for aln in graph.alignments:
             for anc in aln.evidence:
                 _audit_anchor(anc, aln.group_key)
+        for qry in graph.queries:
+            for anc in qry.evidence:
+                _audit_anchor(anc, qry.query_id)
+
+        default_sid = next(iter(corpus.papers.keys()), "paper_1")
+        for idx, claim in enumerate(graph.claims):
+            if not isinstance(claim, dict):
+                continue
+            cid_lbl = str(claim.get("claim_id") or f"claim_{idx}")
+            c_sid = str(claim.get("source_id") or default_sid).strip()
+            if primary_dois and len(corpus.papers) >= 2:
+                c_doi = str(claim.get("doi") or "").strip()
+                if c_doi and c_doi.lower() in primary_dois and c_sid not in primary_sids:
+                    true_pm = corpus.papers.get(c_sid)
+                    claim["doi"] = true_pm.doi if true_pm else ""
+                    doi_leaks_repaired += 1
+            audited_evs = _audit_serialized_evidence_list(claim.get("evidence"), cid_lbl, c_sid)
+            claim["evidence"] = audited_evs
+            if audited_evs:
+                claim["source_id"] = audited_evs[0]["source_id"]
+                claim["location"] = audited_evs[0]["paragraph_id"]
+            elif not corpus.has_real_pdf and FAKE_PDF_PAGE_RE.search(str(claim.get("location") or "")):
+                claim["location"] = "locator_unverified"
+                fake_pages_repaired += 1
+
+        for idx, conflict in enumerate(graph.conflicts):
+            if not isinstance(conflict, dict):
+                continue
+            cf_lbl = str(conflict.get("conflict_id") or f"conflict_{idx}")
+            cf_sid = str(conflict.get("source_id") or default_sid).strip()
+            if primary_dois and len(corpus.papers) >= 2:
+                cf_doi = str(conflict.get("doi") or "").strip()
+                if cf_doi and cf_doi.lower() in primary_dois and cf_sid not in primary_sids:
+                    true_pm = corpus.papers.get(cf_sid)
+                    conflict["doi"] = true_pm.doi if true_pm else ""
+                    doi_leaks_repaired += 1
+            conflict["evidence"] = _audit_serialized_evidence_list(conflict.get("evidence"), cf_lbl, cf_sid)
 
         # 4. Connectivity & coverage metrics
         conn = analyze_connectivity(
@@ -245,7 +369,8 @@ class GraphVerifierAndQueryEngine:
             [(e.subject_id, e.object_id) for e in graph.edges],
         )
 
-        # 5. Execute >=4 deterministic structured graph queries (appending to any agent queries)
+        # 5. Execute custom/agent queries & >=4 deterministic structured graph queries
+        self._execute_custom_queries(corpus, graph)
         self._execute_builtin_queries(corpus, graph)
 
         # 6. Assemble formal audit report
@@ -261,6 +386,9 @@ class GraphVerifierAndQueryEngine:
             "verified_evidence_anchors": verified_anchors,
             "quote_verification_rate": quote_rate,
             "unverified_anchors": unverified_anchors[:15],
+            "fake_pages_repaired": fake_pages_repaired,
+            "doi_leaks_repaired": doi_leaks_repaired,
+            "rejected_agent_entry_count": len(graph.rejected_agent_entries),
             "independent_paper_count": len(corpus.papers),
             "deduped_mirror_count": len(corpus.mirror_files),
             "root_metadata_isolated": corpus.root_metadata_isolated,
@@ -276,6 +404,52 @@ class GraphVerifierAndQueryEngine:
         }
         graph.audit_report = audit
         return audit
+
+    @staticmethod
+    def _execute_custom_queries(corpus: CorpusBundle, graph: GraphBundle) -> None:
+        """Deterministically execute any agent or organizer-supplied queries over the verified graph."""
+        zh = corpus.prefer_chinese
+        for qry in graph.queries:
+            if qry.matched_node_ids or qry.matched_edge_ids:
+                continue
+            raw_terms = list(qry.terms) if qry.terms else re.findall(r"[A-Za-z0-9\-]{2,}|[\u4e00-\u9fff]{2,}", f"{qry.title} {qry.query_spec}")
+            terms = [t.lower() for t in raw_terms if len(t) >= 2][:12]
+            if not terms:
+                continue
+            hit_nodes: list[str] = []
+            hit_edges: list[str] = []
+            collected_ev: list[EvidenceAnchor] = []
+            for n in graph.nodes:
+                blob = " ".join([n.canonical_name, n.entity_kind.value, *n.aliases, *n.source_ids]).lower()
+                if any(t in blob for t in terms):
+                    hit_nodes.append(n.node_id)
+                    if n.provenance and len(collected_ev) < 6:
+                        collected_ev.append(n.provenance[0])
+            hit_node_set = set(hit_nodes)
+            for e in graph.edges:
+                blob = f"{e.predicate.value} {e.condition} {e.dose_or_parameter} {e.sample_scope}".lower()
+                if e.subject_id in hit_node_set or e.object_id in hit_node_set or any(t in blob for t in terms):
+                    hit_edges.append(e.edge_id)
+                    if e.evidence and len(collected_ev) < 6:
+                        collected_ev.append(e.evidence[0])
+            qry.matched_node_ids = hit_nodes[:24]
+            qry.matched_edge_ids = hit_edges[:24]
+            if not qry.evidence and collected_ev:
+                qry.evidence = collected_ev
+            if not qry.summary:
+                if hit_nodes or hit_edges:
+                    qry.summary = (
+                        f"匹配到 {len(hit_nodes)} 个实体节点与 {len(hit_edges)} 条具象化关系边。"
+                        if zh
+                        else f"Matched {len(hit_nodes)} entity node(s) and {len(hit_edges)} reified edge(s)."
+                    )
+                else:
+                    qry.status = "undetermined_in_corpus"
+                    qry.summary = (
+                        "语料范围内未检索到与该查询直接匹配的实体或关系，保持无法判定状态。"
+                        if zh
+                        else "No matching entity or relation found within the corpus; marked undetermined_in_corpus."
+                    )
 
     def _execute_builtin_queries(self, corpus: CorpusBundle, graph: GraphBundle) -> None:
         existing_qids = {q.query_id for q in graph.queries}
